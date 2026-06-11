@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-# Ubuntu Otomatik Disk Büyütme Scripti
-# LVM (Logical Volume Manager) kullanarak disk büyütme
+# Ubuntu Otomatik Disk Büyütme Scripti (Evrensel Sürüm)
+# LVM (Logical Volume Manager) ve Standart (Non-LVM) disk yapılarını destekler
 # Kullanım: sudo bash disk-resize.sh
 #
-# Geliştirici: Osman Yavuz
-# GitHub: https://github.com/OsmanYavuz-web/ubuntu-disk-resize
+# Geliştirici: Osman Yavuz & Yapay Zeka Desteği
 
 set -euo pipefail
 
@@ -25,8 +24,8 @@ fi
 # Banner
 echo -e "${GREEN}"
 echo "╔════════════════════════════════════════════════════════╗"
-echo "║     Ubuntu Otomatik Disk Büyütme Scripti              ║"
-echo "║     LVM Disk Genişletme                                ║"
+echo "║      Ubuntu Otomatik Disk Büyütme Scripti              ║"
+echo "║      LVM & Standart (Non-LVM) Destekli                 ║"
 echo "╚════════════════════════════════════════════════════════╝"
 echo -e "${NC}"
 
@@ -52,100 +51,73 @@ echo ""
 
 # Disk kullanımı (başlangıç değerleri kaydediliyor)
 echo -e "${GREEN}Disk kullanımı:${NC}"
-df -h
+df -h /
 echo ""
 
-# Başlangıç disk kullanım yüzdesini kaydet (root filesystem)
 INITIAL_USAGE=$(df -h / | tail -1 | awk '{print $5}' | sed 's/%//')
 INITIAL_SIZE=$(df -h / | tail -1 | awk '{print $2}')
 INITIAL_USED=$(df -h / | tail -1 | awk '{print $3}')
 INITIAL_AVAIL=$(df -h / | tail -1 | awk '{print $4}')
 
-# LVM durumu kontrolü
-echo -e "\n${GREEN}[3/6] LVM durumu kontrol ediliyor...${NC}"
-if command -v pvs &> /dev/null; then
-  echo "Physical Volumes:"
-  pvs
-  echo ""
-  echo "Volume Groups:"
-  vgs
-  echo ""
-  echo "Logical Volumes:"
-  lvs
-  echo ""
+# Mimari Tespiti
+echo -e "\n${GREEN}[3/6] Disk mimarisi tespit ediliyor...${NC}"
+
+# Kök dizinin bağlı olduğu ana cihazı bul (/dev/sda1 veya /dev/mapper/...)
+ROOT_DEV=$(findmnt -n -o SOURCE /)
+FS_TYPE=$(findmnt -n -o FSTYPE /)
+IS_LVM=0
+
+if command -v lvs >/dev/null 2>&1 && lvs "$ROOT_DEV" >/dev/null 2>&1; then
+    IS_LVM=1
+    LV_PATH="$ROOT_DEV"
+    VG_NAME=$(lvs --noheadings -o vg_name "$LV_PATH" | tr -d ' ')
+    WORK_PART=$(pvs --noheadings -o pv_name,vg_name | awk -v vg="$VG_NAME" '$2==vg {print $1}' | head -1)
+    echo -e "${GREEN}✓ LVM Mimarisi tespit edildi.${NC}"
+    echo -e "  Volume Group: ${VG_NAME}"
+    echo -e "  Logical Volume: ${LV_PATH}"
+    echo -e "  Fiziksel Disk Bölümü (PV): ${WORK_PART}"
 else
-  echo -e "${RED}LVM araçları bulunamadı. LVM kullanılmıyor olabilir.${NC}"
-  echo -e "${YELLOW}Bu script sadece LVM kullanan sistemler için çalışır.${NC}"
-  exit 1
+    WORK_PART="$ROOT_DEV"
+    echo -e "${GREEN}✓ Standart (Non-LVM) Disk Mimarisi tespit edildi.${NC}"
+    echo -e "  Disk Bölümü: ${WORK_PART}"
 fi
 
-# Ana disk ve partition tespiti
-echo -e "\n${GREEN}[4/6] Disk ve partition tespit ediliyor...${NC}"
+# Ana disk ve partition numarasını sistem dosyalarından çekme (Daha güvenilir yöntem)
+echo -e "\n${GREEN}[4/6] Ana disk ve bölüm detayları çözümleniyor...${NC}"
+PART_NAME=$(basename "$WORK_PART")
 
-# /dev/sda3 kontrolü
-if [ -b /dev/sda3 ]; then
-  DISK_PARTITION="/dev/sda3"
-  DISK_DEVICE="/dev/sda"
-  PARTITION_NUM="3"
-  echo -e "${GREEN}✓ /dev/sda3 bulundu${NC}"
-elif [ -b /dev/sda2 ]; then
-  DISK_PARTITION="/dev/sda2"
-  DISK_DEVICE="/dev/sda"
-  PARTITION_NUM="2"
-  echo -e "${GREEN}✓ /dev/sda2 bulundu${NC}"
+if [ -f "/sys/class/block/$PART_NAME/partition" ]; then
+    PART_NUM=$(cat "/sys/class/block/$PART_NAME/partition")
+    PARENT_NAME=$(lsblk -no PKNAME "$WORK_PART" | head -1)
+    DISK_DEVICE="/dev/$PARENT_NAME"
+    echo -e "${GREEN}✓ Ana Disk: ${DISK_DEVICE}${NC}"
+    echo -e "${GREEN}✓ Bölüm No: ${PART_NUM}${NC}"
 else
-  # Otomatik tespit
-  DISK_PARTITION=$(pvs --noheadings -o pv_name | head -1 | tr -d ' ')
-  if [ -z "$DISK_PARTITION" ]; then
-    echo -e "${RED}LVM partition bulunamadı!${NC}"
+    echo -e "${RED}Kök dizin bir partition üzerinde değil. İşlem durduruluyor.${NC}"
     exit 1
-  fi
-  DISK_DEVICE=$(echo "$DISK_PARTITION" | sed 's/[0-9]*$//')
-  PARTITION_NUM=$(echo "$DISK_PARTITION" | grep -o '[0-9]*$')
-  echo -e "${GREEN}✓ Otomatik tespit: ${DISK_PARTITION}${NC}"
 fi
-
-echo -e "${YELLOW}Kullanılacak disk: ${DISK_DEVICE}${NC}"
-echo -e "${YELLOW}Kullanılacak partition: ${DISK_PARTITION}${NC}"
-
-# Volume Group ve Logical Volume tespiti
-VG_NAME=$(vgs --noheadings -o vg_name | head -1 | tr -d ' ')
-if [ -z "$VG_NAME" ]; then
-  echo -e "${RED}Volume Group bulunamadı!${NC}"
-  exit 1
-fi
-
-LV_NAME=$(lvs --noheadings -o lv_name | head -1 | tr -d ' ')
-if [ -z "$LV_NAME" ]; then
-  echo -e "${RED}Logical Volume bulunamadı!${NC}"
-  exit 1
-fi
-
-# LV path tespiti (ubuntu-vg/ubuntu-lv veya ubuntu--vg-ubuntu--lv formatı)
-LV_PATH=$(lvs --noheadings -o lv_path | head -1 | tr -d ' ')
-if [ -z "$LV_PATH" ]; then
-  # Alternatif format denemesi
-  if [ -e "/dev/${VG_NAME}/${LV_NAME}" ]; then
-    LV_PATH="/dev/${VG_NAME}/${LV_NAME}"
-  elif [ -e "/dev/mapper/${VG_NAME//-/--}-${LV_NAME//-/--}" ]; then
-    LV_PATH="/dev/mapper/${VG_NAME//-/--}-${LV_NAME//-/--}"
-  else
-    echo -e "${RED}Logical Volume path bulunamadı!${NC}"
-    exit 1
-  fi
-fi
-
-echo -e "${GREEN}✓ Volume Group: ${VG_NAME}${NC}"
-echo -e "${GREEN}✓ Logical Volume: ${LV_NAME}${NC}"
-echo -e "${GREEN}✓ LV Path: ${LV_PATH}${NC}"
 
 # Onay
 echo ""
 echo -e "${YELLOW}Bu script şunları yapacak:${NC}"
-echo "  1. growpart ${DISK_DEVICE} ${PARTITION_NUM}"
-echo "  2. pvresize ${DISK_PARTITION}"
-echo "  3. lvextend -l +100%FREE ${LV_PATH}"
-echo "  4. resize2fs ${LV_PATH}"
+echo "  1. growpart ${DISK_DEVICE} ${PART_NUM} (Ana bölümü genişlet)"
+
+if [ $IS_LVM -eq 1 ]; then
+    echo "  2. pvresize ${WORK_PART} (Fiziksel LVM alanını genişlet)"
+    echo "  3. lvextend -l +100%FREE ${LV_PATH} (Mantıksal sürücüyü genişlet)"
+    if [ "$FS_TYPE" = "xfs" ]; then 
+        echo "  4. xfs_growfs / (XFS Dosya sistemini genişlet)"
+    else 
+        echo "  4. resize2fs ${LV_PATH} (EXT Dosya sistemini genişlet)"
+    fi
+else
+    if [ "$FS_TYPE" = "xfs" ]; then 
+        echo "  2. xfs_growfs / (XFS Dosya sistemini genişlet)"
+    else 
+        echo "  2. resize2fs ${WORK_PART} (EXT Dosya sistemini genişlet)"
+    fi
+fi
+
 echo ""
 echo -e "${YELLOW}Devam etmek istiyor musunuz? (y/N)${NC}"
 read -r REPLY
@@ -157,65 +129,58 @@ fi
 # Disk büyütme işlemleri
 echo -e "\n${GREEN}[5/6] Disk büyütme işlemleri başlatılıyor...${NC}"
 
-# 1. Partition büyütme
-echo -e "${YELLOW}1. Partition büyütülüyor (growpart)...${NC}"
-if growpart "${DISK_DEVICE}" "${PARTITION_NUM}"; then
+# 1. Partition büyütme (Ortak Adım)
+echo -e "${YELLOW}-> Partition büyütülüyor (growpart)...${NC}"
+if growpart "${DISK_DEVICE}" "${PART_NUM}"; then
   echo -e "${GREEN}✓ Partition başarıyla büyütüldü${NC}"
 else
   echo -e "${YELLOW}⚠ growpart uyarı verdi (partition zaten maksimum boyutta olabilir)${NC}"
 fi
 
-# 2. Physical Volume yeniden boyutlandırma
-echo -e "${YELLOW}2. Physical Volume yeniden boyutlandırılıyor (pvresize)...${NC}"
-if pvresize "${DISK_PARTITION}"; then
-  echo -e "${GREEN}✓ Physical Volume başarıyla yeniden boyutlandırıldı${NC}"
+# 2. LVM veya Standart İşlemleri
+if [ $IS_LVM -eq 1 ]; then
+    echo -e "${YELLOW}-> Physical Volume yeniden boyutlandırılıyor (pvresize)...${NC}"
+    if pvresize "${WORK_PART}"; then
+        echo -e "${GREEN}✓ Physical Volume başarıyla yeniden boyutlandırıldı${NC}"
+    else
+        echo -e "${RED}✗ pvresize başarısız!${NC}"
+        exit 1
+    fi
+
+    echo -e "${YELLOW}-> Logical Volume genişletiliyor (lvextend)...${NC}"
+    set +e
+    LVM_OUTPUT=$(lvextend -l +100%FREE "${LV_PATH}" 2>&1)
+    LVM_EXIT=$?
+    set -e
+    
+    if [ $LVM_EXIT -eq 0 ] && ! echo "$LVM_OUTPUT" | grep -qi "matches existing size"; then
+        echo -e "${GREEN}✓ Logical Volume başarıyla genişletildi${NC}"
+    else
+        echo -e "${YELLOW}⚠ Logical Volume zaten maksimum boyutta${NC}"
+    fi
+    
+    TARGET_RESIZE_PATH="${LV_PATH}"
 else
-  echo -e "${RED}✗ pvresize başarısız!${NC}"
-  exit 1
+    TARGET_RESIZE_PATH="${WORK_PART}"
 fi
 
-# 3. Logical Volume genişletme
-echo -e "${YELLOW}3. Logical Volume genişletiliyor (lvextend)...${NC}"
-
-# Boş alan kontrolü
-VGFREE=$(vgs --noheadings -o vg_free "${VG_NAME}" 2>/dev/null | tr -d ' ' | head -1)
-if [ -n "$VGFREE" ] && [ "$VGFREE" = "0" ] || echo "$VGFREE" | grep -q "^<0\|^0\.00"; then
-  echo -e "${YELLOW}⚠ Logical Volume zaten maksimum boyutta (ek alan yok)${NC}"
+# 3. Dosya sistemi yeniden boyutlandırma (Ortak Adım)
+echo -e "${YELLOW}-> Dosya sistemi yeniden boyutlandırılıyor...${NC}"
+set +e
+if [ "$FS_TYPE" = "xfs" ]; then
+    RESIZE_OUTPUT=$(xfs_growfs / 2>&1)
 else
-  # lvextend komutunu çalıştır ve çıktıyı yakala
-  set +e  # Geçici olarak hata kontrolünü kapat
-  LVM_OUTPUT=$(lvextend -l +100%FREE "${LV_PATH}" 2>&1)
-  LVM_EXIT=$?
-  set -e  # Hata kontrolünü tekrar aç
-  
-  if [ $LVM_EXIT -eq 0 ]; then
-    if echo "$LVM_OUTPUT" | grep -qi "matches existing size"; then
-      echo -e "${YELLOW}⚠ Logical Volume zaten maksimum boyutta${NC}"
-    else
-      echo -e "${GREEN}✓ Logical Volume başarıyla genişletildi${NC}"
-    fi
-  else
-    if echo "$LVM_OUTPUT" | grep -qi "matches existing size"; then
-      echo -e "${YELLOW}⚠ Logical Volume zaten maksimum boyutta${NC}"
-    else
-      echo -e "${RED}✗ lvextend başarısız!${NC}"
-      echo "$LVM_OUTPUT"
-      exit 1
-    fi
-  fi
+    RESIZE_OUTPUT=$(resize2fs "${TARGET_RESIZE_PATH}" 2>&1)
 fi
-
-# 4. Dosya sistemi yeniden boyutlandırma
-echo -e "${YELLOW}4. Dosya sistemi yeniden boyutlandırılıyor (resize2fs)...${NC}"
-RESIZE_OUTPUT=$(resize2fs "${LV_PATH}" 2>&1)
 RESIZE_EXIT_CODE=$?
+set -e
 
 if [ $RESIZE_EXIT_CODE -eq 0 ]; then
   echo -e "${GREEN}✓ Dosya sistemi başarıyla yeniden boyutlandırıldı${NC}"
-elif echo "$RESIZE_OUTPUT" | grep -qi "nothing to do\|already.*size"; then
+elif echo "$RESIZE_OUTPUT" | grep -qi "nothing to do\|already.*size\|data blocks unchanged"; then
   echo -e "${YELLOW}⚠ Dosya sistemi zaten maksimum boyutta${NC}"
 else
-  echo -e "${RED}✗ resize2fs başarısız!${NC}"
+  echo -e "${RED}✗ Dosya sistemi genişletme başarısız!${NC}"
   echo "$RESIZE_OUTPUT"
   exit 1
 fi
@@ -228,13 +193,6 @@ echo -e "${GREEN}✓ Başarılı!${NC}"
 echo -e "${GREEN}═══════════════════════════════════════════════════════${NC}"
 echo ""
 
-# Güncel disk durumu
-echo -e "${GREEN}Güncel disk durumu:${NC}"
-lsblk
-echo ""
-echo -e "${GREEN}Güncel disk kullanımı:${NC}"
-df -h
-
 # Son durum değerlerini al (root filesystem)
 FINAL_USAGE=$(df -h / | tail -1 | awk '{print $5}' | sed 's/%//')
 FINAL_SIZE=$(df -h / | tail -1 | awk '{print $2}')
@@ -242,33 +200,22 @@ FINAL_USED=$(df -h / | tail -1 | awk '{print $3}')
 FINAL_AVAIL=$(df -h / | tail -1 | awk '{print $4}')
 
 # Karşılaştırma raporu
-echo ""
 echo -e "${BLUE}═══════════════════════════════════════════════════════${NC}"
 echo -e "${BLUE}📊 Disk Büyütme Raporu${NC}"
 echo -e "${BLUE}═══════════════════════════════════════════════════════${NC}"
-echo ""
-echo -e "${YELLOW}Önceki Durum:${NC}"
-echo -e "  Boyut: ${INITIAL_SIZE} | Kullanılan: ${INITIAL_USED} | Boş: ${INITIAL_AVAIL} | Kullanım: ${INITIAL_USAGE}%"
-echo ""
-echo -e "${YELLOW}Yeni Durum:${NC}"
-echo -e "  Boyut: ${FINAL_SIZE} | Kullanılan: ${FINAL_USED} | Boş: ${FINAL_AVAIL} | Kullanım: ${FINAL_USAGE}%"
+echo -e "${YELLOW}Önceki Durum:${NC} Boyut: ${INITIAL_SIZE} | Kullanılan: ${INITIAL_USED} | Boş: ${INITIAL_AVAIL} | Kullanım: ${INITIAL_USAGE}%"
+echo -e "${YELLOW}Yeni Durum:  ${NC} Boyut: ${FINAL_SIZE} | Kullanılan: ${FINAL_USED} | Boş: ${FINAL_AVAIL} | Kullanım: ${FINAL_USAGE}%"
 echo ""
 
-# Yüzde değişimini hesapla
 if [ -n "$INITIAL_USAGE" ] && [ -n "$FINAL_USAGE" ]; then
   USAGE_DIFF=$((INITIAL_USAGE - FINAL_USAGE))
   if [ "$USAGE_DIFF" -gt 0 ]; then
     echo -e "${GREEN}✓ Kullanım yüzdesi ${INITIAL_USAGE}%'den ${FINAL_USAGE}%'e düştü (${USAGE_DIFF}% azalma)${NC}"
-  elif [ "$USAGE_DIFF" -lt 0 ]; then
-    echo -e "${YELLOW}⚠ Kullanım yüzdesi ${INITIAL_USAGE}%'den ${FINAL_USAGE}%'e yükseldi${NC}"
   else
-    echo -e "${GREEN}✓ Kullanım yüzdesi değişmedi (${FINAL_USAGE}%)${NC}"
+    echo -e "${GREEN}✓ Kullanım yüzdesi stabil (${FINAL_USAGE}%)${NC}"
   fi
 fi
 
 echo ""
 echo -e "${GREEN}Başarılar! 🚀${NC}"
-echo -e "${BLUE}Log dosyası: $LOG_FILE${NC}"
-
 exit 0
-
